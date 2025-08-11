@@ -106,31 +106,34 @@
              square-buf (float-array nframes)
              saw-buf (float-array nframes)
              rev-saw-buf (float-array nframes)]
-         (loop [i 0, ph phase]
-           (when (< i nframes)
-             (let [hz (+ freq (* pitch-depth (aget ^floats pitch-buf i)))
-                   hz (max 0.0 hz)
-                   ph2 (let [p (+ ph (/ (* two-pi hz) sr))]
-                         (if (>= p two-pi) (- p two-pi) p))
-                   norm-phase (/ ph two-pi) ;; 0..1
-                   sine (Math/sin ph)
-                   square (if (< ph Math/PI) 1.0 -1.0)
-                   saw (- (* 2.0 norm-phase) 1.0)
-                   rev-saw (- 1.0 (* 2.0 norm-phase))]
-               (aset-float sine-buf i (float (* amp sine)))
-               (aset-float square-buf i (float (* amp square)))
-               (aset-float saw-buf i (float (* amp saw)))
-               (aset-float rev-saw-buf i (float (* amp rev-saw)))
-               (recur (inc i) ph2))))
-         (swap! (:state m) assoc :phase (double phase))
-         ;; return the buffer matching the requested port
+         ;; run the block, capture final phase
+         (let [final-ph
+               (loop [i 0, ph phase]
+                 (if (< i nframes)
+                   (let [hz (max 0.0 (+ freq (* pitch-depth (aget ^floats pitch-buf i))))
+                         ph2 (let [p (+ ph (/ (* two-pi hz) sr))]
+                               (if (>= p two-pi) (- p two-pi) p))
+                         norm-phase (/ ph two-pi) ; 0..1 based on current phase
+                         sine (Math/sin ph)
+                         square (if (< ph Math/PI) 1.0 -1.0)
+                         saw (- (* 2.0 norm-phase) 1.0)
+                         rev-saw (- 1.0 (* 2.0 norm-phase))]
+                     (aset-float sine-buf i (float (* amp sine)))
+                     (aset-float square-buf i (float (* amp square)))
+                     (aset-float saw-buf i (float (* amp saw)))
+                     (aset-float rev-saw-buf i (float (* amp rev-saw)))
+                     (recur (inc i) ph2))
+                   ph))]
+           ;; persist the advanced phase
+           (swap! (:state m) assoc :phase (double final-ph)))
+         ;; return the requested port
          (case port
            :sine-out sine-buf
            :square-out square-buf
            :saw-out saw-buf
            :rev-saw-out rev-saw-buf
-           ;; fallback
            (float-array nframes))))}))
+
 
 
 (defn vco
@@ -164,7 +167,8 @@
   ([id params] (register! (mk-vco id params))))
 
 
-(defn- mk-lfo [id {:keys [freq amp] :or {freq 2.0 amp 1.0}}]
+(defn- mk-lfo
+  [id {:keys [freq amp] :or {freq 2.0 amp 1.0}}]
   (let [state (atom {:phase 0.0 :freq (double freq) :amp (double amp)})]
     {:id id
      :type :lfo
@@ -177,16 +181,18 @@
              sr (:sr ctx)
              out (float-array nframes)
              two-pi (* 2.0 Math/PI)]
-         (loop [i 0, ph phase]
-           (when (< i nframes)
-             (let [ph2 (let [p (+ ph (/ (* two-pi freq) sr))]
-                         (if (>= p two-pi) (- p two-pi) p))
-                   s (* amp (Math/sin ph))]
-               (aset-float out i (float s))
-               (recur (inc i) ph2))))
-         (swap! (:state m) update :phase (fn [ph] (let [p (+ ph (/ (* two-pi freq) sr))]
-                                                     (if (>= p two-pi) (- p two-pi) p))))
+         (let [final-ph
+               (loop [i 0, ph phase]
+                 (if (< i nframes)
+                   (let [ph2 (let [p (+ ph (/ (* two-pi freq) sr))]
+                               (if (>= p two-pi) (- p two-pi) p))
+                         s (* amp (Math/sin ph))]
+                     (aset-float out i (float s))
+                     (recur (inc i) ph2))
+                   ph))]
+           (swap! (:state m) assoc :phase (double final-ph)))
          out))}))
+
 
 (defn lfo
   "Create and register a Low Frequency Oscillator (LFO) module.
